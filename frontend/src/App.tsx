@@ -240,6 +240,27 @@ export default function App() {
     void hydrateAll();
   }, [hydrateAll]);
 
+  // Fallback polling when WebSocket is unavailable (e.g., serverless cloud deploy)
+  useEffect(() => {
+    if (wsConnected) return;
+    const poll = window.setInterval(() => {
+      void fetch("/api/state")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((st: StateResponse | null) => {
+          if (!st) return;
+          setSystemStatus(st.system_status);
+          setActiveSim(st.active_simulation);
+          setScoring(st.scoring);
+          if (st.protection) setProtection(st.protection);
+          if (st.continuity) setContinuity(st.continuity);
+          pushTelemetryPoint(st.scoring);
+        })
+        .catch(() => {});
+      void fetchFiles();
+    }, 3000);
+    return () => window.clearInterval(poll);
+  }, [wsConnected, fetchFiles, pushTelemetryPoint]);
+
   useEffect(() => {
     let ws: WebSocket | null = null;
     let reconnectTimer: number | null = null;

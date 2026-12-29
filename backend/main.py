@@ -14,7 +14,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from .config import BASELINE_DIR, SANDBOX_DIR, assert_inside_sandbox, ensure_dirs
+from .config import BASELINE_DIR, IS_VERCEL, SANDBOX_DIR, assert_inside_sandbox, ensure_dirs
 from .database import Database, utc_now_iso
 from .detection import DetectionEngine, ScoringResult
 from .local_monitor import LocalFolderMonitor
@@ -216,16 +216,25 @@ async def _telemetry_heartbeat() -> None:
         })
 
 
-@asynccontextmanager
-async def lifespan(_: FastAPI):
-    global _telemetry_task
+def _bootstrap_runtime() -> None:
+    """Ensure sandbox, baseline snapshot, and calibration rows exist (safe on Vercel /tmp)."""
     ensure_dirs()
     seed_sandbox_and_baseline(db, force_reseed=False)
     db.seed_baseline_evaluation_runs()
     monitor.reload_baseline_cache()
+
+
+_bootstrap_runtime()
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    global _telemetry_task
+    _bootstrap_runtime()
     ws_manager.set_loop(asyncio.get_running_loop())
-    monitor.start()
-    _telemetry_task = asyncio.create_task(_telemetry_heartbeat())
+    if not IS_VERCEL:
+        monitor.start()
+        _telemetry_task = asyncio.create_task(_telemetry_heartbeat())
     try:
         yield
     finally:
@@ -237,7 +246,8 @@ async def lifespan(_: FastAPI):
                 await _telemetry_task
             except asyncio.CancelledError:
                 pass
-        monitor.stop()
+        if not IS_VERCEL:
+            monitor.stop()
 
 
 app = FastAPI(

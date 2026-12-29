@@ -2,14 +2,25 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 from pathlib import Path
 
+IS_VERCEL = bool(os.environ.get("VERCEL"))
 ROOT_DIR = Path(__file__).resolve().parent.parent
-SANDBOX_DIR = (ROOT_DIR / "sandbox").resolve()
-SNAPSHOTS_DIR = (ROOT_DIR / "snapshots").resolve()
+if IS_VERCEL:
+    RUNTIME_DIR = (Path(tempfile.gettempdir()) / "codelock").resolve()
+    SANDBOX_DIR = (RUNTIME_DIR / "sandbox").resolve()
+    SNAPSHOTS_DIR = (RUNTIME_DIR / "snapshots").resolve()
+    DATA_DIR = (RUNTIME_DIR / "data").resolve()
+else:
+    RUNTIME_DIR = ROOT_DIR
+    SANDBOX_DIR = (ROOT_DIR / "sandbox").resolve()
+    SNAPSHOTS_DIR = (ROOT_DIR / "snapshots").resolve()
+    DATA_DIR = (Path(__file__).resolve().parent / "data").resolve()
+
 BASELINE_DIR = (SNAPSHOTS_DIR / "baseline").resolve()
 BACKEND_DIR = Path(__file__).resolve().parent
-DATA_DIR = (BACKEND_DIR / "data").resolve()
 DB_PATH = DATA_DIR / "codelock.db"
 
 SUBDIRS = ("finance", "hr", "engineering", "public")
