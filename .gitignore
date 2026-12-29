@@ -1,0 +1,12 @@
+# Runtime artifacts are created locally
+sandbox/
+snapshots/
+backend/data/
+__pycache__/
+*.pyc
+.venv/
+venv/
+frontend/node_modules/
+frontend/dist/
+.env
+*.log
