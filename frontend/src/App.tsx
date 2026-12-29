@@ -32,7 +32,7 @@ import type {
 } from "./types";
 import { KpiBar } from "./components/KpiBar";
 import { DemoControlBar } from "./components/DemoControlBar";
-import { LiveTelemetryChart } from "./components/LiveTelemetryChart";
+import { RiskActivityTimeline } from "./components/RiskActivityTimeline";
 import { BlastRadiusView } from "./components/BlastRadiusView";
 import { AlertFeed } from "./components/AlertFeed";
 import { RecoveryPanel } from "./components/RecoveryPanel";
@@ -41,7 +41,6 @@ import { EventLogPanel } from "./components/EventLogPanel";
 import { LocalScannerPanel } from "./components/LocalScannerPanel";
 import { ProtectionPanel } from "./components/ProtectionPanel";
 import { ThreatDeleteModal } from "./components/ThreatDeleteModal";
-import { DashboardTimelineWidget } from "./components/DashboardTimelineWidget";
 
 type TabKey = "overview" | "scanner" | "protection" | "recovery" | "evaluation" | "events";
 
@@ -669,9 +668,9 @@ export default function App() {
               summary={filesData.summary}
             />
 
-            <LiveTelemetryChart series={series} scoring={scoring} />
-
-            <DashboardTimelineWidget
+            <RiskActivityTimeline
+              series={series}
+              scoring={scoring}
               refreshTrigger={events.length + alerts.length}
               onOpenFullTimeline={() => setActiveTab("events")}
             />
