@@ -56,6 +56,89 @@ RANSOM_NOTE_KEYWORDS = (
     "your_files_are_encrypted",
     "recover_your_files",
 )
+RANSOM_CONTENT_PHRASES = (
+    "your files have been encrypted",
+    "files are encrypted",
+    "send bitcoin",
+    "pay the ransom",
+    "decrypt your files",
+    "tor browser",
+    "recovery key",
+    "unique id",
+)
+TEXT_INSPECT_EXTS = {".txt", ".md", ".log", ".html", ".htm", ".csv"}
+DISGUISED_EXEC_CHECK_EXTS = {".pdf", ".jpg", ".jpeg", ".png", ".gif", ".docx", ".xlsx", ".txt", ".csv"}
+
+
+def _inspect_file_content(
+    filename: str,
+    size_bytes: int,
+    ext: str,
+    header_bytes: bytes,
+    sample_bytes: bytes,
+) -> tuple[int, list[str], list[str], float | None]:
+    """Shared threat analyzer for local path scans and browser-uploaded files."""
+    reasons: list[str] = []
+    categories: list[str] = []
+    file_score = 0
+    lower_name = filename.lower()
+    suffixes = [s.lower() for s in Path(filename).suffixes]
+
+    # 1. Ransomware / locked file extensions
+    if ext in SUSPICIOUS_EXTENSIONS:
+        file_score += 75
+        reasons.append(f"Suspicious locked extension ({ext}) commonly used by ransomware")
+        categories.append("locked_extension")
+
+    # 2. Ransom-note style filenames
+    if lower_name.startswith(RANSOM_NOTE_PREFIX.lower()) or any(
+        kw in lower_name for kw in RANSOM_NOTE_KEYWORDS
+    ):
+        file_score += 70
+        reasons.append("Filename matches a known ransom-note pattern")
+        categories.append("ransom_note")
+
+    # 3. Double extension disguise (e.g., invoice.pdf.exe)
+    if len(suffixes) >= 2 and suffixes[-1] in EXECUTABLE_EXTS and suffixes[-2] in DOC_OR_MEDIA_EXTS:
+        file_score += 65
+        reasons.append(f"Hidden program disguised as a document ({suffixes[-2]}{suffixes[-1]})")
+        categories.append("double_extension")
+    elif ext in {".vbs", ".hta", ".scr", ".ps1"}:
+        file_score += 35
+        reasons.append(f"Potentially risky script/executable type ({ext})")
+        categories.append("suspicious_script")
+
+    # 4. Disguised Windows executable header (MZ) inside a doc/image extension
+    if ext in DISGUISED_EXEC_CHECK_EXTS and header_bytes.startswith(b"MZ"):
+        file_score += 80
+        reasons.append(f"Contains Windows program code (MZ header) disguised as {ext}")
+        categories.append("disguised_executable")
+
+    # 5. Ransom-note phrase check inside small text files
+    if ext in TEXT_INSPECT_EXTS and 0 < size_bytes <= 262_144 and sample_bytes:
+        text_lower = sample_bytes[:16384].decode("utf-8", errors="ignore").lower()
+        hits = [phrase for phrase in RANSOM_CONTENT_PHRASES if phrase in text_lower]
+        if len(hits) >= 2 or (hits and "ransom_note" in categories):
+            file_score += 60 if "ransom_note" not in categories else 15
+            reasons.append(f"Contains ransom-note wording ({', '.join(hits[:2])})")
+            if "ransom_note" not in categories:
+                categories.append("ransom_note")
+
+    # 6. Entropy check for unexpectedly scrambled non-compressed files
+    entropy: float | None = None
+    if 256 <= size_bytes <= MAX_SCAN_FILE_BYTES and ext not in ALREADY_COMPRESSED_EXTS and sample_bytes:
+        from .crypto_utils import compute_entropy_bytes
+        entropy = compute_entropy_bytes(sample_bytes)
+        if entropy >= 7.65:
+            file_score += 45 if ext not in SUSPICIOUS_EXTENSIONS else 15
+            reasons.append(f"Very high randomness (entropy {entropy:.2f}/8.0) — may be encrypted")
+            categories.append("high_entropy")
+        elif entropy >= 7.1 and ext in {".txt", ".csv", ".md", ".json", ".xml", ".html", ".sql", ".log", ".yaml", ".yml"}:
+            file_score += 30
+            reasons.append(f"Plain text file looks scrambled (entropy {entropy:.2f}/8.0)")
+            categories.append("high_entropy")
+
+    return min(100, file_score), reasons, categories, entropy
 
 
 def get_quick_scan_presets() -> list[dict[str, str]]:
@@ -126,58 +209,29 @@ def scan_local_directory(target_path_str: str, max_files: int = MAX_SCAN_FILES) 
             size_bytes = stat.st_size
             total_bytes += size_bytes
             rel_path = file_path.relative_to(target).as_posix()
-            lower_name = filename.lower()
-            suffixes = [s.lower() for s in file_path.suffixes]
             ext = file_path.suffix.lower()
 
-            reasons: list[str] = []
-            categories: list[str] = []
-            file_score = 0
+            header_bytes = b""
+            sample_bytes = b""
+            if 0 < size_bytes <= MAX_SCAN_FILE_BYTES:
+                try:
+                    with file_path.open("rb") as fh:
+                        sample_bytes = fh.read(131_072)
+                        header_bytes = sample_bytes[:16]
+                except OSError:
+                    header_bytes = b""
+                    sample_bytes = b""
 
-            # 1. Ransomware / locked file extensions
-            if ext in SUSPICIOUS_EXTENSIONS:
-                file_score += 75
-                reasons.append(f"Suspicious locked extension ({ext}) commonly used by ransomware")
-                categories.append("locked_extension")
-                category_counts["locked_extension"] += 1
+            file_score, reasons, categories, entropy = _inspect_file_content(
+                filename=filename,
+                size_bytes=size_bytes,
+                ext=ext,
+                header_bytes=header_bytes,
+                sample_bytes=sample_bytes,
+            )
+            for cat in categories:
+                category_counts[cat] = category_counts.get(cat, 0) + 1
 
-            # 2. Ransom-note style filenames
-            if lower_name.startswith(RANSOM_NOTE_PREFIX.lower()) or any(
-                kw in lower_name for kw in RANSOM_NOTE_KEYWORDS
-            ):
-                file_score += 70
-                reasons.append("Filename matches a known ransom-note pattern")
-                categories.append("ransom_note")
-                category_counts["ransom_note"] += 1
-
-            # 3. Double extension disguise (e.g., invoice.pdf.exe)
-            if len(suffixes) >= 2 and suffixes[-1] in EXECUTABLE_EXTS and suffixes[-2] in DOC_OR_MEDIA_EXTS:
-                file_score += 65
-                reasons.append(f"Hidden program disguised as a document ({suffixes[-2]}{suffixes[-1]})")
-                categories.append("double_extension")
-                category_counts["double_extension"] += 1
-            elif ext in {".vbs", ".hta", ".scr"}:
-                file_score += 35
-                reasons.append(f"Potentially risky script/executable type ({ext})")
-                categories.append("suspicious_script")
-                category_counts["suspicious_script"] += 1
-
-            # 4. Entropy check for unexpectedly scrambled non-compressed files
-            entropy: float | None = None
-            if 256 <= size_bytes <= MAX_SCAN_FILE_BYTES and ext not in ALREADY_COMPRESSED_EXTS:
-                entropy = compute_file_entropy(file_path)
-                if entropy >= 7.65:
-                    file_score += 45 if ext not in SUSPICIOUS_EXTENSIONS else 15
-                    reasons.append(f"Very high randomness (entropy {entropy:.2f}/8.0) — may be encrypted")
-                    categories.append("high_entropy")
-                    category_counts["high_entropy"] += 1
-                elif entropy >= 7.1 and ext in {".txt", ".csv", ".md", ".json", ".xml", ".html", ".sql", ".log", ".yaml", ".yml"}:
-                    file_score += 30
-                    reasons.append(f"Plain text file looks scrambled (entropy {entropy:.2f}/8.0)")
-                    categories.append("high_entropy")
-                    category_counts["high_entropy"] += 1
-
-            file_score = min(100, file_score)
             if file_score >= 65:
                 risk = "high"
                 risk_counts["high"] += 1
@@ -415,4 +469,113 @@ def restore_protected_vault(vault: dict[str, Any]) -> dict[str, Any]:
         "total_files": total,
         "success_rate": round((matched / total) * 100.0, 1) if total else 100.0,
         "restored_at": utc_now_iso(),
+    }
+
+
+def scan_uploaded_items(items: list[tuple[str, bytes]]) -> dict[str, Any]:
+    """Analyze browser-selected/dropped local files strictly in memory (works locally & on Vercel)."""
+    from .crypto_utils import compute_sha256_bytes
+
+    files_scanned = 0
+    total_bytes = 0
+    findings: list[dict[str, Any]] = []
+    risk_counts = {"high": 0, "medium": 0, "low": 0, "safe": 0}
+    category_counts = {
+        "locked_extension": 0,
+        "ransom_note": 0,
+        "high_entropy": 0,
+        "double_extension": 0,
+        "suspicious_script": 0,
+        "disguised_executable": 0,
+    }
+
+    for rel_name, payload in items:
+        clean_name = rel_name.replace("\\", "/").lstrip("/") or "uploaded_file"
+        filename = Path(clean_name).name
+        ext = Path(filename).suffix.lower()
+        size_bytes = len(payload)
+        files_scanned += 1
+        total_bytes += size_bytes
+
+        sample = payload[:131_072]
+        header = sample[:16]
+        file_score, reasons, categories, entropy = _inspect_file_content(
+            filename=filename,
+            size_bytes=size_bytes,
+            ext=ext,
+            header_bytes=header,
+            sample_bytes=sample,
+        )
+        for cat in categories:
+            category_counts[cat] = category_counts.get(cat, 0) + 1
+
+        if file_score >= 65:
+            risk = "high"
+            risk_counts["high"] += 1
+        elif file_score >= 30:
+            risk = "medium"
+            risk_counts["medium"] += 1
+        elif file_score > 0:
+            risk = "low"
+            risk_counts["low"] += 1
+        else:
+            risk = "safe"
+            risk_counts["safe"] += 1
+
+        if file_score > 0:
+            findings.append({
+                "rel_path": clean_name,
+                "full_path": clean_name,
+                "filename": filename,
+                "extension": ext,
+                "size_bytes": size_bytes,
+                "entropy": entropy,
+                "risk": risk,
+                "score": file_score,
+                "reasons": reasons,
+                "categories": categories,
+                "sha256": compute_sha256_bytes(payload),
+                "in_sandbox": False,
+            })
+
+    findings.sort(key=lambda item: (-item["score"], item["rel_path"]))
+
+    overall_score = 0.0
+    if risk_counts["high"] > 0:
+        overall_score = min(100.0, 68.0 + risk_counts["high"] * 5.0 + risk_counts["medium"] * 2.0)
+    elif risk_counts["medium"] > 0:
+        overall_score = min(64.0, 35.0 + risk_counts["medium"] * 6.0)
+    elif risk_counts["low"] > 0:
+        overall_score = min(30.0, 10.0 + risk_counts["low"] * 3.0)
+
+    if overall_score >= 65:
+        verdict = "Threats Found"
+        summary_text = (
+            f"Found {risk_counts['high']} high-risk file(s) and {risk_counts['medium']} suspicious file(s) "
+            "in the uploaded local files."
+        )
+    elif overall_score >= 30:
+        verdict = "Needs Attention"
+        summary_text = (
+            f"No obvious locked ransomware files found, but {risk_counts['medium']} file(s) look unusual."
+        )
+    else:
+        verdict = "Safe"
+        summary_text = f"Checked {files_scanned} uploaded file(s) — zero ransomware or malware signs detected."
+
+    return {
+        "scan_id": uuid.uuid4().hex[:10],
+        "timestamp": utc_now_iso(),
+        "target_path": f"Selected Files ({files_scanned} local file{'s' if files_scanned != 1 else ''})",
+        "read_only": True,
+        "verdict": verdict,
+        "overall_score": round(overall_score, 1),
+        "summary_text": summary_text,
+        "files_scanned": files_scanned,
+        "total_bytes": total_bytes,
+        "skipped_unreadable": 0,
+        "truncated": False,
+        "risk_counts": risk_counts,
+        "category_counts": category_counts,
+        "findings": findings[:200],
     }

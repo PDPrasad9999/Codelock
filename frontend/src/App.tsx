@@ -473,7 +473,7 @@ export default function App() {
     { key: "protection", label: "Protect & Uptime", icon: Shield },
     { key: "recovery", label: "Recovery Report", icon: FileCheck2, badge: recoveryReport?.files_restored },
     { key: "evaluation", label: "Accuracy Proof", icon: BarChart3 },
-    { key: "events", label: "Activity Log", icon: ScrollText, badge: events.length },
+    { key: "events", label: "Activity Timeline", icon: ScrollText, badge: events.length },
   ];
 
   return (

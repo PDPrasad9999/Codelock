@@ -669,3 +669,204 @@ class Database:
                 "SELECT * FROM containment_events ORDER BY id DESC LIMIT ?", (limit,)
             ).fetchall()
         return [dict(r) for r in rows]
+
+    # ── Unified Activity Timeline (5m / 1h / 1d / 7d / 30d / 365d) ─────────
+    def get_activity_timeline(self, range_key: str = "1h", limit: int = 200) -> dict[str, Any]:
+        from datetime import timedelta
+
+        now = datetime.now(timezone.utc)
+        range_specs: dict[str, tuple[timedelta, str, int, str]] = {
+            "5m": (timedelta(minutes=5), "Last 5 min", 5, "%H:%M"),
+            "1h": (timedelta(hours=1), "Last 1 hour", 12, "%H:%M"),
+            "1d": (timedelta(days=1), "Last 1 day", 12, "%H:%M"),
+            "7d": (timedelta(days=7), "Last 1 week", 7, "%b %d"),
+            "30d": (timedelta(days=30), "Last 1 month", 10, "%b %d"),
+            "365d": (timedelta(days=365), "Last 1 year", 12, "%b %Y"),
+        }
+        if range_key not in range_specs:
+            range_key = "1h"
+        delta, label, num_buckets, fmt = range_specs[range_key]
+        since_dt = now - delta
+        since_iso = since_dt.isoformat()
+
+        def _parse_ts(val: str) -> datetime | None:
+            try:
+                parsed = datetime.fromisoformat(val.replace("Z", "+00:00"))
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                return parsed
+            except ValueError:
+                return None
+
+        items: list[dict[str, Any]] = []
+        counts = {
+            "events": 0,
+            "alerts": 0,
+            "threats_detected": 0,
+            "scans": 0,
+            "recoveries": 0,
+            "containments": 0,
+        }
+        peak_severity = 0.0
+
+        with self._lock:
+            ev_rows = self._conn.execute(
+                "SELECT * FROM events WHERE timestamp >= ? ORDER BY id DESC LIMIT 400",
+                (since_iso,),
+            ).fetchall()
+            al_rows = self._conn.execute(
+                "SELECT * FROM alerts WHERE timestamp >= ? ORDER BY id DESC LIMIT 200",
+                (since_iso,),
+            ).fetchall()
+            sc_rows = self._conn.execute(
+                """
+                SELECT scan_id, timestamp, target_path, verdict, overall_score,
+                       files_scanned, high_risk_count, medium_risk_count
+                FROM scan_reports WHERE timestamp >= ? ORDER BY id DESC LIMIT 100
+                """,
+                (since_iso,),
+            ).fetchall()
+            rc_rows = self._conn.execute(
+                """
+                SELECT id, timestamp, total_baseline_files, files_restored,
+                       artifacts_removed, hashes_matched, recovery_time_ms, success_rate
+                FROM recovery_logs WHERE timestamp >= ? ORDER BY id DESC LIMIT 100
+                """,
+                (since_iso,),
+            ).fetchall()
+            ct_rows = self._conn.execute(
+                "SELECT * FROM containment_events WHERE timestamp >= ? ORDER BY id DESC LIMIT 100",
+                (since_iso,),
+            ).fetchall()
+
+        for r in ev_rows:
+            sev = float(r["severity_score"] or 0.0)
+            peak_severity = max(peak_severity, sev)
+            counts["events"] += 1
+            is_threat = r["classification"] == "Ransomware-Like" or sev >= 65
+            items.append({
+                "id": f"ev-{r['id']}",
+                "timestamp": r["timestamp"],
+                "category": "event",
+                "action": r["event_type"],
+                "title": f"{r['event_type'].title()}: {r['rel_path']}",
+                "description": r["details"] or r["rel_path"],
+                "risk": "high" if is_threat else "medium" if sev >= 35 else "low",
+                "severity_score": sev,
+            })
+
+        for r in al_rows:
+            sev = float(r["severity_score"] or 0.0)
+            peak_severity = max(peak_severity, sev)
+            counts["alerts"] += 1
+            is_threat = r["classification"] == "Ransomware-Like" or sev >= 65
+            if is_threat:
+                counts["threats_detected"] += 1
+            items.append({
+                "id": f"al-{r['id']}",
+                "timestamp": r["timestamp"],
+                "category": "alert",
+                "action": "alert",
+                "title": r["title"],
+                "description": r["reason"],
+                "risk": "high" if is_threat else "medium" if r["classification"] == "Suspicious" else "low",
+                "severity_score": sev,
+            })
+
+        for r in sc_rows:
+            sev = float(r["overall_score"] or 0.0)
+            peak_severity = max(peak_severity, sev)
+            counts["scans"] += 1
+            if r["high_risk_count"] > 0:
+                counts["threats_detected"] += int(r["high_risk_count"])
+            items.append({
+                "id": f"sc-{r['scan_id']}",
+                "timestamp": r["timestamp"],
+                "category": "scan",
+                "action": "scan",
+                "title": f"Local Scan: {r['verdict']} ({r['files_scanned']} files)",
+                "description": f"{r['target_path']} · {r['high_risk_count']} high-risk, {r['medium_risk_count']} review",
+                "risk": "high" if r["verdict"] == "Threats Found" else "medium" if r["verdict"] == "Needs Attention" else "low",
+                "severity_score": sev,
+            })
+
+        for r in rc_rows:
+            counts["recoveries"] += 1
+            items.append({
+                "id": f"rc-{r['id']}",
+                "timestamp": r["timestamp"],
+                "category": "recovery",
+                "action": "recovery",
+                "title": f"Recovery Verified ({r['success_rate']:.0f}% Match)",
+                "description": f"Restored {r['files_restored']} file(s), removed {r['artifacts_removed']} artifact(s) in {r['recovery_time_ms']:.0f}ms",
+                "risk": "low",
+                "severity_score": 0.0,
+            })
+
+        for r in ct_rows:
+            counts["containments"] += 1
+            items.append({
+                "id": f"ct-{r['id']}",
+                "timestamp": r["timestamp"],
+                "category": "containment",
+                "action": "containment",
+                "title": f"Auto-Stop Saved {r['files_saved']}/{r['total_files']} Files",
+                "description": f"{r['trigger_reason']} ({r['damage_prevented_pct']:.0f}% damage prevented)",
+                "risk": "high",
+                "severity_score": 90.0,
+            })
+
+        # Sort newest first
+        items.sort(key=lambda x: x["timestamp"], reverse=True)
+
+        # Build Recharts time buckets
+        span_seconds = max(1.0, delta.total_seconds())
+        bucket_seconds = span_seconds / num_buckets
+        buckets: list[dict[str, Any]] = []
+        for idx in range(num_buckets):
+            b_end = since_dt + timedelta(seconds=(idx + 1) * bucket_seconds)
+            buckets.append({
+                "label": b_end.strftime(fmt),
+                "normal_activity": 0,
+                "threats": 0,
+                "recoveries": 0,
+                "scans": 0,
+                "_max_risk": 0.0,
+            })
+
+        for item in items:
+            ts = _parse_ts(item["timestamp"])
+            if ts is None or ts < since_dt:
+                continue
+            elapsed = (ts - since_dt).total_seconds()
+            b_idx = int(elapsed // bucket_seconds)
+            b_idx = max(0, min(num_buckets - 1, b_idx))
+            b = buckets[b_idx]
+            if item["category"] == "recovery":
+                b["recoveries"] += 1
+            elif item["category"] == "scan":
+                b["scans"] += 1
+                if item["risk"] == "high":
+                    b["threats"] += 1
+            elif item["risk"] == "high" or item["category"] == "containment":
+                b["threats"] += 1
+            else:
+                b["normal_activity"] += 1
+            b["_max_risk"] = max(b["_max_risk"], float(item.get("severity_score") or 0.0))
+
+        for b in buckets:
+            b["peak_risk"] = round(b.pop("_max_risk"), 1)
+
+        return {
+            "range": range_key,
+            "label": label,
+            "since": since_iso,
+            "now": now.isoformat(),
+            "summary": {
+                "total": len(items),
+                "peak_severity": round(peak_severity, 1),
+                **counts,
+            },
+            "buckets": buckets,
+            "items": items[:limit],
+        }

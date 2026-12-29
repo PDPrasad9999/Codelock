@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -26,6 +26,7 @@ from .scanner import (
     get_quick_scan_presets,
     restore_protected_vault,
     scan_local_directory,
+    scan_uploaded_items,
     verify_protected_vault,
 )
 from .seeder import seed_sandbox_and_baseline
@@ -395,6 +396,11 @@ def get_events(limit: int = 100) -> dict[str, Any]:
     return {"events": db.get_recent_events(limit=min(limit, 500))}
 
 
+@app.get("/api/timeline")
+def get_timeline(range: str = "1h", limit: int = 200) -> dict[str, Any]:
+    return db.get_activity_timeline(range_key=range, limit=min(limit, 400))
+
+
 @app.get("/api/alerts")
 def get_alerts(limit: int = 50) -> dict[str, Any]:
     return {"alerts": db.get_recent_alerts(limit=min(limit, 200))}
@@ -454,6 +460,25 @@ def scanner_scan(body: ScanRequest) -> dict[str, Any]:
 @app.get("/api/scanner/history")
 def scanner_history(limit: int = 15) -> dict[str, Any]:
     return {"history": db.get_scan_history(limit=min(limit, 50))}
+
+
+@app.post("/api/scanner/scan-upload")
+async def scanner_scan_upload(files: list[UploadFile] = File(...)) -> dict[str, Any]:
+    """Scan local files picked or dragged into the browser (works locally and on Vercel)."""
+    if not files:
+        raise HTTPException(status_code=400, detail="Please select at least one file to scan.")
+    items: list[tuple[str, bytes]] = []
+    total_read = 0
+    max_total = 4 * 1024 * 1024  # 4 MiB request cap for Vercel serverless safety
+    for upload in files[:50]:
+        chunk = await upload.read(512 * 1024)
+        total_read += len(chunk)
+        if total_read > max_total:
+            break
+        items.append((upload.filename or "file", chunk))
+    report = scan_uploaded_items(items)
+    db.insert_scan_report(report)
+    return report
 
 
 # ── Live Local-Folder Monitor (Strictly READ-ONLY create/modify/delete) ──

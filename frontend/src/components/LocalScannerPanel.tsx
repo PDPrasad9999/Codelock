@@ -15,6 +15,7 @@ import {
   Square,
   Trash2,
   Bug,
+  Upload,
 } from "lucide-react";
 import type {
   ProtectedVault,
@@ -73,6 +74,7 @@ export function LocalScannerPanel() {
   const [deletingThreats, setDeletingThreats] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [modalFindings, setModalFindings] = useState<ScanFinding[]>([]);
+  const [uploading, setUploading] = useState(false);
 
   const loadMeta = async () => {
     try {
@@ -185,6 +187,37 @@ export function LocalScannerPanel() {
       setError("Backend server is not running on port 8000. Double-click start_codelock.bat to start both servers.");
     } finally {
       setScanning(false);
+    }
+  };
+
+  const handleUploadScan = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    setError(null);
+    setNotice(null);
+    setUploading(true);
+    try {
+      const form = new FormData();
+      Array.from(fileList).forEach((f) => form.append("files", f, f.name));
+      const res = await fetch("/api/scanner/scan-upload", {
+        method: "POST",
+        body: form,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.detail || "Could not scan selected files.");
+      } else {
+        setReport(data);
+        if (data.findings && data.findings.length > 0) {
+          setModalFindings(data.findings);
+          setModalOpen(true);
+        }
+        setNotice(`Scanned ${data.files_scanned} picked file(s) — verdict: ${data.verdict}.`);
+        void loadMeta();
+      }
+    } catch {
+      setError("Could not reach the backend server to scan uploaded files.");
+    } finally {
+      setUploading(false);
     }
   };
 
@@ -386,6 +419,36 @@ export function LocalScannerPanel() {
               Live Watch Folder
             </button>
           )}
+        </div>
+
+        {/* Upload / Pick Local Files Directly (Works Locally & On Cloud Vercel) */}
+        <div className="mt-3 flex flex-col gap-3 rounded-xl border border-dashed border-blue-300 bg-blue-50/40 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-2.5">
+            <div className="rounded-lg bg-blue-100 p-2 text-blue-700">
+              {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+            </div>
+            <div>
+              <p className="text-xs font-bold text-slate-900">
+                Or Pick Files Directly From Your Device
+              </p>
+              <p className="text-[11px] text-slate-600">
+                Checks extensions, hidden EXE headers, ransom-note text &amp; randomness — works both locally and online.
+              </p>
+            </div>
+          </div>
+          <label className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-blue-700">
+            <Upload className="h-3.5 w-3.5" />
+            {uploading ? "Scanning..." : "Choose Files to Scan"}
+            <input
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                void handleUploadScan(e.target.files);
+                e.currentTarget.value = "";
+              }}
+            />
+          </label>
         </div>
 
         {/* Optional Backup Vault Row */}
