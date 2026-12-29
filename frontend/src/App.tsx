@@ -41,6 +41,7 @@ import { EventLogPanel } from "./components/EventLogPanel";
 import { LocalScannerPanel } from "./components/LocalScannerPanel";
 import { ProtectionPanel } from "./components/ProtectionPanel";
 import { ThreatDeleteModal } from "./components/ThreatDeleteModal";
+import { DashboardTimelineWidget } from "./components/DashboardTimelineWidget";
 
 type TabKey = "overview" | "scanner" | "protection" | "recovery" | "evaluation" | "events";
 
@@ -567,7 +568,7 @@ export default function App() {
             />
 
             {/* Compact Resilience Quick Strip */}
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
               <button
                 onClick={() => void handleToggleAutoContain()}
                 className={`card-surface flex cursor-pointer items-center justify-between rounded-2xl px-4 py-3 text-left transition ${
@@ -617,6 +618,28 @@ export default function App() {
               </button>
 
               <button
+                onClick={() => setActiveTab("scanner")}
+                className="card-surface flex cursor-pointer items-center justify-between rounded-2xl border-blue-200 bg-blue-50/35 px-4 py-3 text-left transition hover:border-blue-400 hover:bg-blue-50"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="rounded-xl bg-blue-100 p-2 text-blue-700">
+                    <FolderSearch className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-bold text-slate-900">
+                      Scan Local Files
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      Pick files or folders to detect threats
+                    </p>
+                  </div>
+                </div>
+                <span className="rounded-full bg-blue-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
+                  Scan
+                </span>
+              </button>
+
+              <button
                 onClick={() => void handleSeedDemoThreats()}
                 disabled={busyAction === "seed_threats"}
                 className="card-surface flex cursor-pointer items-center justify-between rounded-2xl border-rose-200 bg-rose-50/50 px-4 py-3 text-left transition hover:border-rose-400 hover:bg-rose-50 disabled:opacity-50"
@@ -647,6 +670,11 @@ export default function App() {
             />
 
             <LiveTelemetryChart series={series} scoring={scoring} />
+
+            <DashboardTimelineWidget
+              refreshTrigger={events.length + alerts.length}
+              onOpenFullTimeline={() => setActiveTab("events")}
+            />
 
             <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
               <div className="xl:col-span-2">
